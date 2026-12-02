@@ -12,8 +12,7 @@ services:
     image: postgres:16-alpine
     container_name: phantomshield-postgres
     restart: unless-stopped
-    ports:
-      - "5432:5432"
+    # Port 5432 intentionally not published to host so PostgreSQL is invisible to external Nmap scans.
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-phantom_admin}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-phantom_secure_pass_2026}
@@ -35,8 +34,7 @@ services:
     image: mongo:7.0
     container_name: phantomshield-mongo
     restart: unless-stopped
-    ports:
-      - "27017:27017"
+    # Port 27017 intentionally not published to host so MongoDB is invisible to external Nmap scans.
     environment:
       MONGO_INITDB_DATABASE: phantomshield
     volumes:
