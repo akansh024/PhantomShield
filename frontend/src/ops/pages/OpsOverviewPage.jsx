@@ -1,5 +1,6 @@
 import { Radar, Route, User, ArrowUpDown, ExternalLink } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
+import { useOutletContext } from "react-router-dom";
 import { dashboardApi, toApiError } from "../api/dashboardApi";
 import { adminApi } from "../api/adminApi";
 import ChartCard from "../components/ChartCard";
@@ -13,6 +14,10 @@ import SessionDetailPanel from "../components/SessionDetailPanel";
 import EmptyState from "../components/EmptyState";
 
 export default function OpsOverviewPage() {
+  const outletCtx = useOutletContext() || {};
+  const autoRefreshEnabled = outletCtx.autoRefreshEnabled ?? true;
+  const reportSync = outletCtx.reportSync;
+
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [lastUpdated, setLastUpdated] = useState(null);
@@ -41,23 +46,29 @@ export default function OpsOverviewPage() {
       setTrends(trendData || []);
       setAttacks(attackData);
       setSessions(sessionsData);
-      setLastUpdated(new Date().toISOString());
+      const syncedAt = new Date().toISOString();
+      setLastUpdated(syncedAt);
+      reportSync?.(syncedAt);
       setError("");
     } catch (err) {
       if (isInitial) setError(toApiError(err, "Dashboard APIs are unreachable."));
     } finally {
       if (isInitial) setLoading(false);
     }
-  }, []);
+  }, [reportSync]);
 
   useEffect(() => {
     fetchDashboardData(true);
-    // Polling every 10 seconds for real-time requirement
+  }, [fetchDashboardData]);
+
+  useEffect(() => {
+    if (!autoRefreshEnabled) return undefined;
+    // Polling every 10 seconds when Auto is enabled
     const timer = setInterval(() => {
       fetchDashboardData(false);
     }, 10000);
     return () => clearInterval(timer);
-  }, [fetchDashboardData]);
+  }, [autoRefreshEnabled, fetchDashboardData]);
 
   const handleRowClick = (session) => {
     setSelectedSession(session);
