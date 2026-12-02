@@ -1,0 +1,117 @@
+# PhantomShield - Enterprise SaaS Multi-Tenant Compose Architecture
+# Suitable for cloud-hosted environments with multi-tenant isolation, reverse proxy routing, and scalable workers.
+
+version: "3.8"
+
+services:
+  # Edge Reverse Proxy / Ingress Controller
+  edge-proxy:
+    image: nginx:1.25-alpine
+    container_name: phantomshield-saas-edge
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx/saas.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - edge_net
+      - app_net
+
+  # Post-Authentication Deception Gateway & API Engine (Multi-Tenant Core)
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: phantomshield-saas-backend
+    restart: unless-stopped
+    environment:
+      PHANTOM_ENV: production
+      OBSERVATION_MODE: ${OBSERVATION_MODE:-false}
+      POSTGRES_HOST: ${POSTGRES_HOST:-postgres}
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-phantom_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-phantom_secure_pass_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-phantomshield_real}
+      MONGODB_URI: mongodb://${MONGODB_USER:-phantom}:${MONGODB_PASS:-mongo_secure_pass}@mongodb:27017/phantomshield?authSource=admin
+      MONGODB_DB_NAME: phantomshield
+      REDIS_URL: redis://redis:6379/0
+      JWT_SECRET: ${JWT_SECRET:-saas-enterprise-token-secret-change-in-prod}
+      TELEMETRY_SALT: ${TELEMETRY_SALT:-enterprise-saas-telemetry-salt}
+    depends_on:
+      - postgres
+      - mongodb
+      - redis
+    networks:
+      - app_net
+      - storage_net
+      - forensic_net
+
+  # Security Operations Center & Decoy Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: phantomshield-saas-frontend
+    restart: unless-stopped
+    networks:
+      - app_net
+
+  # Distributed Session & Fast-Rate-Limiter Cache
+  redis:
+    image: redis:7.2-alpine
+    container_name: phantomshield-saas-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:-phantom_redis_pass}"]
+    volumes:
+      - redis_data:/data
+    networks:
+      - storage_net
+
+  # Production Relational Store (Multi-tenant Partitioned)
+  postgres:
+    image: postgres:16-alpine
+    container_name: phantomshield-saas-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-phantom_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-phantom_secure_pass_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-phantomshield_real}
+    volumes:
+      - saas_postgres_data:/var/lib/postgresql/data
+    networks:
+      - storage_net
+
+  # High-Fidelity Forensic Intelligence Telemetry Store
+  mongodb:
+    image: mongo:7.0
+    container_name: phantomshield-saas-mongo
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGODB_USER:-phantom}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGODB_PASS:-mongo_secure_pass}
+      MONGO_INITDB_DATABASE: phantomshield
+    volumes:
+      - saas_mongo_data:/data/db
+    networks:
+      - forensic_net
+
+networks:
+  edge_net:
+    driver: bridge
+  app_net:
+    driver: bridge
+  storage_net:
+    driver: bridge
+    internal: true
+  forensic_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  saas_postgres_data:
+  saas_mongo_data:
+  redis_data:

@@ -5,14 +5,14 @@ Forensic event schema used across PhantomShield.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
 
 class ForensicEvent(BaseModel):
     session_id: str
-    user_id: str | None = None
+    user_id: Optional[str] = None
     action: str
     route: str
     payload: dict[str, Any] = Field(default_factory=dict)
@@ -20,10 +20,10 @@ class ForensicEvent(BaseModel):
     mode: Literal["REAL", "DECOY"]
 
     # Optional metadata for richer investigations.
-    method: str | None = None
-    client_ip: str | None = None
-    risk_score: float | None = None
-    notes: str | None = None
+    method: Optional[str] = None
+    client_ip: Optional[str] = None
+    risk_score: Optional[float] = None
+    notes: Optional[str] = None
 
     def to_record(self) -> dict[str, Any]:
         record = self.model_dump()

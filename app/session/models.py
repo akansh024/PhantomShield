@@ -11,10 +11,14 @@ Canonical session fields for routing:
 """
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Literal, Optional
 
 RoutingState = Literal["REAL", "DECOY"]
+
+
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 @dataclass
@@ -23,8 +27,8 @@ class SessionState:
     user_id: Optional[str] = None
     routing_state: RoutingState = "REAL"
     risk_score: float = 0.0
-    created_at: datetime = field(default_factory=datetime.utcnow)
-    last_activity: datetime = field(default_factory=datetime.utcnow)
+    created_at: datetime = field(default_factory=_utc_now)
+    last_activity: datetime = field(default_factory=_utc_now)
 
     # Optional identity/profile extensions (used by auth responses).
     user_name: Optional[str] = None
@@ -33,7 +37,7 @@ class SessionState:
     flags: dict[str, bool] = field(default_factory=dict)
 
     def update_activity(self) -> None:
-        self.last_activity = datetime.utcnow()
+        self.last_activity = _utc_now()
 
     @property
     def last_activity_at(self) -> datetime:

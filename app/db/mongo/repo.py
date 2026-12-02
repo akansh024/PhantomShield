@@ -2,13 +2,23 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from threading import Lock
-from typing import Any
-
-from pymongo import ASCENDING, MongoClient
-from pymongo.collection import Collection
-from pymongo.errors import DuplicateKeyError, PyMongoError
+from typing import TYPE_CHECKING, Any
 
 from app.core.config import get_settings
+
+ASCENDING = 1
+
+if TYPE_CHECKING:
+    from pymongo.collection import Collection
+else:
+    Collection = Any
+
+
+def _load_pymongo() -> tuple[type[Any], type[Exception], type[Exception]]:
+    from pymongo import MongoClient
+    from pymongo.errors import DuplicateKeyError, PyMongoError
+
+    return MongoClient, DuplicateKeyError, PyMongoError
 
 
 class MongoRepositoryError(Exception):
@@ -27,14 +37,46 @@ class DuplicateUserError(MongoRepositoryError):
     """Raised when trying to create a user that already exists."""
 
 
+class InMemoryUserCollection:
+    def __init__(self) -> None:
+        self._storage: dict[str, dict[str, Any]] = {}
+
+    def find_one(self, filter: dict[str, Any]) -> Optional[dict[str, Any]]:
+        email = filter.get("email")
+        if email and email in self._storage:
+            return self._storage[email].copy()
+        for doc in self._storage.values():
+            if all(doc.get(k) == v for k, v in filter.items()):
+                return doc.copy()
+        return None
+
+    def insert_one(self, document: dict[str, Any]):
+        class InsertResult:
+            def __init__(self, inserted_id):
+                self.inserted_id = inserted_id
+
+        email = document["email"]
+        if email in self._storage:
+            raise DuplicateUserError("User already exists.")
+        import uuid
+        doc_id = str(uuid.uuid4())
+        doc = document.copy()
+        doc["_id"] = doc_id
+        self._storage[email] = doc
+        return InsertResult(doc_id)
+
+    def create_index(self, *args, **kwargs):
+        pass
+
+
 class MongoUserRepository:
     def __init__(self) -> None:
-        self._client: MongoClient | None = None
-        self._collection: Collection | None = None
+        self._client: Any | None = None
+        self._collection: Any | None = None
         self._lock = Lock()
         self._index_ensured = False
 
-    def _get_collection(self) -> Collection:
+    def _get_collection(self) -> Any:
         if self._collection is not None:
             return self._collection
 
@@ -44,10 +86,14 @@ class MongoUserRepository:
 
             settings = get_settings()
             if not settings.mongodb_uri:
+                if settings.environment in ("development", "testing"):
+                    self._collection = InMemoryUserCollection()
+                    return self._collection
                 raise MongoConfigurationError(
                     "MONGODB_URI is not configured. Set it in your environment."
                 )
 
+            MongoClient, _, PyMongoError = _load_pymongo()
             try:
                 self._client = MongoClient(
                     settings.mongodb_uri,
@@ -75,7 +121,7 @@ class MongoUserRepository:
     def get_user_by_email(self, email: str) -> dict[str, Any] | None:
         try:
             user = self._get_collection().find_one({"email": email})
-        except PyMongoError as exc:
+        except _load_pymongo()[2] as exc:
             raise MongoUnavailableError("Unable to read user from MongoDB.") from exc
 
         if not user:
@@ -94,9 +140,9 @@ class MongoUserRepository:
 
         try:
             result = self._get_collection().insert_one(document)
-        except DuplicateKeyError as exc:
+        except _load_pymongo()[1] as exc:
             raise DuplicateUserError("User already exists.") from exc
-        except PyMongoError as exc:
+        except _load_pymongo()[2] as exc:
             raise MongoUnavailableError("Unable to create user in MongoDB.") from exc
 
         document["_id"] = str(result.inserted_id)

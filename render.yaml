@@ -1,0 +1,27 @@
+services:
+  - type: web
+    name: phantomshield-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /status
+    envVars:
+      - key: PHANTOM_ENV
+        value: production
+      - key: PHANTOM_SERVICE_ROLE
+        value: all
+      - key: ADMIN_OPERATOR_ID
+        value: phantom_07
+      - key: ADMIN_PASSCODE
+        value: admin123
+      - key: ADMIN_OPERATOR_NAME
+        value: Phantom Commander
+      - key: ADMIN_OPERATOR_ROLE
+        value: Lead Analyst
+      - key: JWT_SECRET
+        generateValue: true
+      - key: TELEMETRY_SALT
+        generateValue: true
+      - key: CORS_ORIGINS
+        value: https://phantomshield-v1.vercel.app

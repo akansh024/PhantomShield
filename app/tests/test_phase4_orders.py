@@ -16,7 +16,12 @@ def _reset_stores() -> None:
     for store in (real_cart_store, decoy_cart_store, real_wishlist_store, decoy_wishlist_store, real_order_store, decoy_order_store):
         coll = store._get_coll()
         if coll is not None:
-            coll.delete_many({})
+            try:
+                coll.delete_many({})
+            except Exception:
+                pass
+        if hasattr(store, "_fallback"):
+            store._fallback._data.clear()
 
 
 def _shipping_payload() -> dict:

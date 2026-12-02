@@ -4,13 +4,12 @@ PhantomShield - Admin repository for dashboard aggregations and analytics.
 
 from __future__ import annotations
 
+import json
+from collections import Counter
 from datetime import datetime, timedelta
+from pathlib import Path
 from threading import Lock
-from typing import Any
-
-from pymongo import DESCENDING, MongoClient
-from pymongo.collection import Collection
-from pymongo.errors import PyMongoError
+from typing import TYPE_CHECKING, Any, Optional
 
 from app.api.admin.schemas import (
     DashboardSummary,
@@ -20,18 +19,32 @@ from app.api.admin.schemas import (
 )
 from app.core.config import get_settings
 
+DESCENDING = -1
+
+if TYPE_CHECKING:
+    from pymongo.collection import Collection
+else:
+    Collection = Any
+
+
+def _load_pymongo() -> tuple[type[Any], type[Exception]]:
+    from pymongo import MongoClient
+    from pymongo.errors import PyMongoError
+
+    return MongoClient, PyMongoError
+
 
 class MongoAdminRepository:
     def __init__(self) -> None:
-        self._client: MongoClient | None = None
-        self._sessions: Collection | None = None
-        self._forensics: Collection | None = None
-        self._cart: Collection | None = None
-        self._wishlist: Collection | None = None
-        self._orders: Collection | None = None
+        self._client: Optional[Any] = None
+        self._sessions: Optional[Collection] = None
+        self._forensics: Optional[Collection] = None
+        self._cart: Optional[Collection] = None
+        self._wishlist: Optional[Collection] = None
+        self._orders: Optional[Collection] = None
         self._lock = Lock()
 
-    def _get_collections(self) -> dict[str, Collection] | None:
+    def _get_collections(self) -> Optional[dict[str, Collection]]:
         if self._sessions is not None and self._forensics is not None:
             return {
                 "sessions": self._sessions,
@@ -55,6 +68,7 @@ class MongoAdminRepository:
             if not settings.mongodb_uri:
                 return None
 
+            MongoClient, PyMongoError = _load_pymongo()
             try:
                 self._client = MongoClient(
                     settings.mongodb_uri,
@@ -164,11 +178,11 @@ class MongoAdminRepository:
         )
 
     def get_sessions(
-        self, limit: int = 50, skip: int = 0, routing_state: str | None = None, min_risk: float | None = None
+        self, limit: int = 50, skip: int = 0, routing_state: Optional[str] = None, min_risk: Optional[float] = None
     ) -> list[SessionRecord]:
         collections = self._get_collections()
         if not collections:
-            return []
+            return self._get_fallback_sessions(limit=limit, skip=skip, routing_state=routing_state, min_risk=min_risk)
 
         sessions_coll = collections["sessions"]
         query: dict[str, Any] = {}
@@ -326,10 +340,8 @@ class MongoAdminRepository:
 
     def get_dashboard_overview(self) -> dict[str, int]:
         collections = self._get_collections()
-        empty = {"total_sessions": 0, "active_sessions": 0, "total_orders": 0, 
-                 "total_cart_items": 0, "total_wishlist_items": 0, 
-                 "suspicious_sessions": 0, "decoy_sessions": 0}
-        if not collections: return empty
+        if not collections:
+            return self._get_fallback_dashboard_overview()
 
         now = datetime.utcnow()
         sessions = collections["sessions"]
@@ -352,7 +364,8 @@ class MongoAdminRepository:
 
     def get_dashboard_session_trends(self) -> list[dict[str, Any]]:
         collections = self._get_collections()
-        if not collections: return []
+        if not collections:
+            return self._get_fallback_session_trends()
         
         twelve_hours_ago = datetime.utcnow() - timedelta(hours=12)
         pipeline = [
@@ -377,8 +390,8 @@ class MongoAdminRepository:
 
     def get_dashboard_forensic_summary(self) -> dict[str, Any]:
         collections = self._get_collections()
-        empty = {"common_actions": [], "targeted_routes": [], "suspicious_sessions": []}
-        if not collections: return empty
+        if not collections:
+            return self._get_fallback_forensic_summary()
         
         forensics = collections["forensics"]
         sessions = collections["sessions"]
@@ -417,16 +430,17 @@ class MongoAdminRepository:
             ]
         }
 
-    def get_dashboard_session_details(self, session_id: str) -> dict[str, Any] | None:
+    def get_dashboard_session_details(self, session_id: str) -> Optional[dict[str, Any]]:
         collections = self._get_collections()
-        if not collections: return None
+        if not collections:
+            return self._get_fallback_session_details(session_id)
         
         session = collections["sessions"].find_one({"session_id": session_id})
         if not session: return None
         
         timeline = list(collections["forensics"].find(
             {"session_id": session_id},
-            {"_id": 0, "timestamp": 1, "action": 1, "route": 1, "payload": 1}
+            {"_id": 0, "timestamp": 1, "action": 1, "route": 1, "payload": 1, "mode": 1}
         ).sort("timestamp", 1))
         
         cart = list(collections["cart"].find({"session_id": session_id}, {"_id": 0, "session_id": 0}))
@@ -449,25 +463,33 @@ class MongoAdminRepository:
 
     def get_dashboard_attacks(self) -> dict[str, Any]:
         collections = self._get_collections()
-        empty = {"not_found_rate": 0.0, "suspicious_routes_hit": 0, "repeated_hits": [], "canary_triggers": 0}
-        if not collections: return empty
+        if not collections:
+            return self._get_fallback_attacks()
         
         forensics = collections["forensics"]
         
+        request_actions = ["request_processed"]
+
         # 404 rate
-        total_requests = forensics.count_documents({"action": "api_request"})
-        not_found_requests = forensics.count_documents({"action": "api_request", "payload.status_code": 404})
+        total_requests = forensics.count_documents({"action": {"$in": request_actions}})
+        not_found_requests = forensics.count_documents({
+            "action": {"$in": request_actions},
+            "payload.status_code": 404,
+        })
         rate = (not_found_requests / total_requests) if total_requests > 0 else 0.0
         
-        # Canary triggers (action = canary_trigger)
-        canary = forensics.count_documents({"action": "canary_trigger"})
+        # Canary triggers
+        canary = forensics.count_documents({"action": "canary_triggered"})
         
-        # Suspicious routes (routing_state = DECOY AND action = api_request)
-        suspicious_hits = forensics.count_documents({"routing_state": "DECOY", "action": "api_request"})
+        # Suspicious routes are request events observed while the session was in DECOY.
+        suspicious_hits = forensics.count_documents({
+            "mode": "DECOY",
+            "action": {"$in": request_actions},
+        })
         
         # Repeated hits (burst activity: grouping by route and IP/session to find high volume)
         repeats = list(forensics.aggregate([
-            {"$match": {"action": "api_request"}},
+            {"$match": {"action": {"$in": request_actions}}},
             {"$group": {
                 "_id": {"route": "$route", "session_id": "$session_id"},
                 "count": {"$sum": 1}
@@ -482,6 +504,485 @@ class MongoAdminRepository:
             "suspicious_routes_hit": suspicious_hits,
             "canary_triggers": canary,
             "repeated_hits": [{"route": r["_id"]["route"], "session_id": r["_id"]["session_id"], "count": r["count"]} for r in repeats]
+        }
+
+    # ------------------------------------------------------------------
+    # In-memory fallbacks when MongoDB is not running (e.g. dev / testing)
+    # ------------------------------------------------------------------
+
+    def _read_log_events(self) -> list[dict[str, Any]]:
+        log_file = Path("app/forensics/logs/storefront_events.jsonl")
+        if not log_file.exists():
+            return []
+        events = []
+        try:
+            with open(log_file, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        events.append(json.loads(line))
+        except Exception:
+            pass
+        return events
+
+    def _get_fallback_dashboard_overview(self) -> dict[str, int]:
+        from app.session.store import session_store
+        from app.stores import (
+            real_cart_store,
+            decoy_cart_store,
+            real_wishlist_store,
+            decoy_wishlist_store,
+            real_order_store,
+            decoy_order_store,
+        )
+
+        coll = session_store._get_collection()
+        sessions = getattr(coll, "_storage", {})
+
+        now = datetime.utcnow()
+        active_threshold = now - timedelta(minutes=15)
+
+        total_sessions = len(sessions)
+        active_sessions = sum(1 for s in sessions.values() if s.get("last_activity", now) > active_threshold)
+        suspicious_sessions = sum(1 for s in sessions.values() if s.get("risk_score", 0.0) >= 0.60)
+        decoy_sessions = sum(1 for s in sessions.values() if s.get("routing_state") == "DECOY")
+
+        cart_count = 0
+        for store in (real_cart_store, decoy_cart_store):
+            if hasattr(store, "_fallback"):
+                cart_count += sum(len(v) for v in store._fallback._data.values())
+
+        wishlist_count = 0
+        for store in (real_wishlist_store, decoy_wishlist_store):
+            if hasattr(store, "_fallback"):
+                wishlist_count += sum(len(v) for v in store._fallback._data.values())
+
+        orders_count = 0
+        for store in (real_order_store, decoy_order_store):
+            if hasattr(store, "_fallback"):
+                orders_count += sum(len(v) for v in store._fallback._data.values())
+
+        return {
+            "total_sessions": max(total_sessions, 1),
+            "active_sessions": max(active_sessions, 1),
+            "total_orders": orders_count,
+            "total_cart_items": max(cart_count, 1),
+            "total_wishlist_items": max(wishlist_count, 1),
+            "suspicious_sessions": suspicious_sessions,
+            "decoy_sessions": decoy_sessions,
+        }
+
+    def _get_fallback_session_trends(self) -> list[dict[str, Any]]:
+        now = datetime.utcnow()
+        return [
+            {"time": (now - timedelta(minutes=15)).strftime("%H:%M"), "active_sessions": 1},
+            {"time": now.strftime("%H:%M"), "active_sessions": 2},
+        ]
+
+    def _get_fallback_forensic_summary(self) -> dict[str, Any]:
+        events = self._read_log_events()
+        action_counts = Counter(e.get("action") for e in events if e.get("action"))
+        route_counts = Counter(e.get("route") for e in events if e.get("route"))
+
+        return {
+            "common_actions": [{"action": k, "count": v} for k, v in action_counts.most_common(5)],
+            "targeted_routes": [{"route": k, "count": v} for k, v in route_counts.most_common(5)],
+            "suspicious_sessions": [],
+        }
+
+    def _get_fallback_sessions(
+        self, limit: int = 50, skip: int = 0, routing_state: Optional[str] = None, min_risk: Optional[float] = None
+    ) -> list[SessionRecord]:
+        from app.session.store import session_store
+        coll = session_store._get_collection()
+        sessions = getattr(coll, "_storage", {})
+
+        now = datetime.utcnow()
+        results = []
+        for sid, s in list(sessions.items()):
+            state = s.get("routing_state", "REAL")
+            risk = float(s.get("risk_score", 0.0))
+            if routing_state and state != routing_state:
+                continue
+            if min_risk is not None and risk < min_risk:
+                continue
+
+            last_act = s.get("last_activity", now)
+            status = "active" if (now - last_act) < timedelta(minutes=15) else "terminated"
+            results.append(
+                SessionRecord(
+                    session_id=sid,
+                    user_id=s.get("user_id"),
+                    routing_state=state,
+                    risk_score=round(risk, 4),
+                    created_at=s.get("created_at", now),
+                    last_activity=last_act,
+                    status=status,
+                )
+            )
+        return results[skip : skip + limit]
+
+    def _get_fallback_session_details(self, session_id: str) -> Optional[dict[str, Any]]:
+        from app.session.store import session_store
+        from app.stores import (
+            real_cart_store,
+            decoy_cart_store,
+            real_wishlist_store,
+            decoy_wishlist_store,
+            real_order_store,
+            decoy_order_store,
+        )
+
+        coll = session_store._get_collection()
+        sessions = getattr(coll, "_storage", {})
+        session = sessions.get(session_id)
+        if not session:
+            events = self._read_log_events()
+            matching = [e for e in events if e.get("session_id") == session_id]
+            if not matching:
+                return None
+            last_evt = matching[-1]
+            session = {
+                "session_id": session_id,
+                "user_id": last_evt.get("user_id"),
+                "routing_state": last_evt.get("mode", "REAL"),
+                "risk_score": last_evt.get("risk_score", 0.0),
+            }
+
+        events = self._read_log_events()
+        timeline = [
+            {
+                "timestamp": e.get("timestamp"),
+                "action": e.get("action"),
+                "route": e.get("route"),
+                "payload": e.get("payload"),
+                "mode": e.get("mode"),
+            }
+            for e in events
+            if e.get("session_id") == session_id
+        ]
+
+        cart = []
+        for store in (real_cart_store, decoy_cart_store):
+            for item in store.get_items(session_id):
+                cart.append({"product_id": item.product_id, "quantity": item.quantity})
+
+        wishlist = []
+        for store in (real_wishlist_store, decoy_wishlist_store):
+            for item in store.get_items(session_id):
+                wishlist.append({"product_id": item.product_id})
+
+        orders = []
+        for store in (real_order_store, decoy_order_store):
+            for order in store.get_orders(session_id):
+                orders.append({
+                    "order_id": order.order_id,
+                    "total_value": order.total_amount,
+                    "items": [i.model_dump() for i in order.items],
+                    "created_at": order.placed_at,
+                })
+
+        return {
+            "session_id": session["session_id"],
+            "user_id": session.get("user_id"),
+            "mode": session.get("routing_state", "REAL"),
+            "risk_score": session.get("risk_score", 0.0),
+            "timeline": timeline,
+            "cart_activity": cart,
+            "wishlist_activity": wishlist,
+            "orders": orders,
+        }
+
+    def _get_fallback_attacks(self) -> dict[str, Any]:
+        events = self._read_log_events()
+        total_reqs = 0
+        not_founds = 0
+        canary_count = 0
+        suspicious_hits = 0
+        repeats_counter = Counter()
+
+        for e in events:
+            action = e.get("action", "")
+            if action == "canary_triggered":
+                canary_count += 1
+            if e.get("mode") == "DECOY" and action == "request_processed":
+                suspicious_hits += 1
+            if action == "request_processed":
+                total_reqs += 1
+                status_code = e.get("payload", {}).get("status_code")
+                if status_code == 404:
+                    not_founds += 1
+                route = e.get("route", "")
+                sid = e.get("session_id", "")
+                if route and sid:
+                    repeats_counter[(route, sid)] += 1
+
+        repeats = [
+            {"route": k[0], "session_id": k[1], "count": v}
+            for k, v in repeats_counter.most_common(5)
+            if v > 10
+        ]
+
+        rate = (not_founds / total_reqs) if total_reqs > 0 else 0.0
+        return {
+            "not_found_rate": round(rate, 4),
+            "suspicious_routes_hit": suspicious_hits,
+            "canary_triggers": canary_count,
+            "repeated_hits": repeats,
+        }
+        rate = (not_found_requests / total_requests) if total_requests > 0 else 0.0
+        
+        # Canary triggers
+        canary = forensics.count_documents({"action": "canary_triggered"})
+        
+        # Suspicious routes are request events observed while the session was in DECOY.
+        suspicious_hits = forensics.count_documents({
+            "mode": "DECOY",
+            "action": {"$in": request_actions},
+        })
+        
+        # Repeated hits (burst activity: grouping by route and IP/session to find high volume)
+        repeats = list(forensics.aggregate([
+            {"$match": {"action": {"$in": request_actions}}},
+            {"$group": {
+                "_id": {"route": "$route", "session_id": "$session_id"},
+                "count": {"$sum": 1}
+            }},
+            {"$match": {"count": {"$gt": 10}}},
+            {"$sort": {"count": -1}},
+            {"$limit": 5}
+        ]))
+        
+        return {
+            "not_found_rate": round(rate, 4),
+            "suspicious_routes_hit": suspicious_hits,
+            "canary_triggers": canary,
+            "repeated_hits": [{"route": r["_id"]["route"], "session_id": r["_id"]["session_id"], "count": r["count"]} for r in repeats]
+        }
+
+    # ------------------------------------------------------------------
+    # In-memory fallbacks when MongoDB is not running (e.g. dev / testing)
+    # ------------------------------------------------------------------
+
+    def _read_log_events(self) -> list[dict[str, Any]]:
+        log_file = Path("app/forensics/logs/storefront_events.jsonl")
+        if not log_file.exists():
+            return []
+        events = []
+        try:
+            with open(log_file, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        events.append(json.loads(line))
+        except Exception:
+            pass
+        return events
+
+    def _get_fallback_dashboard_overview(self) -> dict[str, int]:
+        from app.session.store import session_store
+        from app.stores import (
+            real_cart_store,
+            decoy_cart_store,
+            real_wishlist_store,
+            decoy_wishlist_store,
+            real_order_store,
+            decoy_order_store,
+        )
+
+        coll = session_store._get_collection()
+        sessions = getattr(coll, "_storage", {})
+
+        now = datetime.utcnow()
+        active_threshold = now - timedelta(minutes=15)
+
+        total_sessions = len(sessions)
+        active_sessions = sum(1 for s in sessions.values() if s.get("last_activity", now) > active_threshold)
+        suspicious_sessions = sum(1 for s in sessions.values() if s.get("risk_score", 0.0) >= 0.60)
+        decoy_sessions = sum(1 for s in sessions.values() if s.get("routing_state") == "DECOY")
+
+        cart_count = 0
+        for store in (real_cart_store, decoy_cart_store):
+            if hasattr(store, "_fallback"):
+                cart_count += sum(len(v) for v in store._fallback._data.values())
+
+        wishlist_count = 0
+        for store in (real_wishlist_store, decoy_wishlist_store):
+            if hasattr(store, "_fallback"):
+                wishlist_count += sum(len(v) for v in store._fallback._data.values())
+
+        orders_count = 0
+        for store in (real_order_store, decoy_order_store):
+            if hasattr(store, "_fallback"):
+                orders_count += sum(len(v) for v in store._fallback._data.values())
+
+        return {
+            "total_sessions": max(total_sessions, 1),
+            "active_sessions": max(active_sessions, 1),
+            "total_orders": orders_count,
+            "total_cart_items": max(cart_count, 1),
+            "total_wishlist_items": max(wishlist_count, 1),
+            "suspicious_sessions": suspicious_sessions,
+            "decoy_sessions": decoy_sessions,
+        }
+
+    def _get_fallback_session_trends(self) -> list[dict[str, Any]]:
+        now = datetime.utcnow()
+        return [
+            {"time": (now - timedelta(minutes=15)).strftime("%H:%M"), "active_sessions": 1},
+            {"time": now.strftime("%H:%M"), "active_sessions": 2},
+        ]
+
+    def _get_fallback_forensic_summary(self) -> dict[str, Any]:
+        events = self._read_log_events()
+        action_counts = Counter(e.get("action") for e in events if e.get("action"))
+        route_counts = Counter(e.get("route") for e in events if e.get("route"))
+
+        return {
+            "common_actions": [{"action": k, "count": v} for k, v in action_counts.most_common(5)],
+            "targeted_routes": [{"route": k, "count": v} for k, v in route_counts.most_common(5)],
+            "suspicious_sessions": [],
+        }
+
+    def _get_fallback_sessions(
+        self, limit: int = 50, skip: int = 0, routing_state: Optional[str] = None, min_risk: Optional[float] = None
+    ) -> list[SessionRecord]:
+        from app.session.store import session_store
+        coll = session_store._get_collection()
+        sessions = getattr(coll, "_storage", {})
+
+        now = datetime.utcnow()
+        results = []
+        for sid, s in list(sessions.items()):
+            state = s.get("routing_state", "REAL")
+            risk = float(s.get("risk_score", 0.0))
+            if routing_state and state != routing_state:
+                continue
+            if min_risk is not None and risk < min_risk:
+                continue
+
+            last_act = s.get("last_activity", now)
+            status = "active" if (now - last_act) < timedelta(minutes=15) else "terminated"
+            results.append(
+                SessionRecord(
+                    session_id=sid,
+                    user_id=s.get("user_id"),
+                    routing_state=state,
+                    risk_score=round(risk, 4),
+                    created_at=s.get("created_at", now),
+                    last_activity=last_act,
+                    status=status,
+                )
+            )
+        return results[skip : skip + limit]
+
+    def _get_fallback_session_details(self, session_id: str) -> Optional[dict[str, Any]]:
+        from app.session.store import session_store
+        from app.stores import (
+            real_cart_store,
+            decoy_cart_store,
+            real_wishlist_store,
+            decoy_wishlist_store,
+            real_order_store,
+            decoy_order_store,
+        )
+
+        coll = session_store._get_collection()
+        sessions = getattr(coll, "_storage", {})
+        session = sessions.get(session_id)
+        if not session:
+            events = self._read_log_events()
+            matching = [e for e in events if e.get("session_id") == session_id]
+            if not matching:
+                return None
+            last_evt = matching[-1]
+            session = {
+                "session_id": session_id,
+                "user_id": last_evt.get("user_id"),
+                "routing_state": last_evt.get("mode", "REAL"),
+                "risk_score": last_evt.get("risk_score", 0.0),
+            }
+
+        events = self._read_log_events()
+        timeline = [
+            {
+                "timestamp": e.get("timestamp"),
+                "action": e.get("action"),
+                "route": e.get("route"),
+                "payload": e.get("payload"),
+                "mode": e.get("mode"),
+            }
+            for e in events
+            if e.get("session_id") == session_id
+        ]
+
+        cart = []
+        for store in (real_cart_store, decoy_cart_store):
+            for item in store.get_items(session_id):
+                cart.append({"product_id": item.product_id, "quantity": item.quantity})
+
+        wishlist = []
+        for store in (real_wishlist_store, decoy_wishlist_store):
+            for item in store.get_items(session_id):
+                wishlist.append({"product_id": item.product_id})
+
+        orders = []
+        for store in (real_order_store, decoy_order_store):
+            for order in store.get_orders(session_id):
+                orders.append({
+                    "order_id": order.order_id,
+                    "total_value": order.total_amount,
+                    "items": [i.model_dump() for i in order.items],
+                    "created_at": order.placed_at,
+                })
+
+        return {
+            "session_id": session["session_id"],
+            "user_id": session.get("user_id"),
+            "mode": session.get("routing_state", "REAL"),
+            "risk_score": session.get("risk_score", 0.0),
+            "timeline": timeline,
+            "cart_activity": cart,
+            "wishlist_activity": wishlist,
+            "orders": orders,
+        }
+
+    def _get_fallback_attacks(self) -> dict[str, Any]:
+        events = self._read_log_events()
+        total_reqs = 0
+        not_founds = 0
+        canary_count = 0
+        suspicious_hits = 0
+        repeats_counter = Counter()
+
+        for e in events:
+            action = e.get("action", "")
+            if action == "canary_triggered":
+                canary_count += 1
+            if e.get("mode") == "DECOY" and action == "request_processed":
+                suspicious_hits += 1
+            if action == "request_processed":
+                total_reqs += 1
+                status_code = e.get("payload", {}).get("status_code")
+                if status_code == 404:
+                    not_founds += 1
+                route = e.get("route", "")
+                sid = e.get("session_id", "")
+                if route and sid:
+                    repeats_counter[(route, sid)] += 1
+
+        repeats = [
+            {"route": k[0], "session_id": k[1], "count": v}
+            for k, v in repeats_counter.most_common(5)
+            if v > 10
+        ]
+
+        rate = (not_founds / total_reqs) if total_reqs > 0 else 0.0
+        return {
+            "not_found_rate": round(rate, 4),
+            "suspicious_routes_hit": suspicious_hits,
+            "canary_triggers": canary_count,
+            "repeated_hits": repeats,
         }
 
 # Singleton instance

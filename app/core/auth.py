@@ -7,24 +7,15 @@ Authority remains with the server-side session.
 """
 
 from __future__ import annotations
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from jose import jwt, JWTError
-from passlib.context import CryptContext
 
 from app.core.config import get_settings
+from app.core.security import hash_password, verify_password
 
 # Config
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60
-
-# Password hashing
-pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
-
-def hash_password(password: str) -> str:
-    return pwd_context.hash(password)
-
-def verify_password(plain_password: str, hashed_password: str) -> bool:
-    return pwd_context.verify(plain_password, hashed_password)
 
 def create_identity_token(user_id: str, session_id: str) -> str:
     """
@@ -32,13 +23,14 @@ def create_identity_token(user_id: str, session_id: str) -> str:
     Never includes routing_state, risk_score, or permissions.
     """
     settings = get_settings()
-    expire = datetime.utcnow() + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
+    now_utc = datetime.now(timezone.utc)
+    expire = now_utc + timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
     
     # Payload is identity-only as per architectural rule #2
     payload = {
         "sub": user_id,
         "sid": session_id,
-        "iat": datetime.utcnow(),
+        "iat": now_utc,
         "exp": expire
     }
     

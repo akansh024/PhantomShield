@@ -1,14 +1,17 @@
+from collections import OrderedDict
+from threading import Lock
 import time
 from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
-# store request timestamps per IP
-request_log = {}
-
-# limits — raised from 8 to accommodate store frontend parallel requests
+# Thread-safe bounded LRU request tracking per IP
 MAX_REQUESTS = 300
 WINDOW_SECONDS = 60
+MAX_TRACKED_IPS = 10000
+
+_request_log: OrderedDict[str, list[float]] = OrderedDict()
+_lock = Lock()
 
 
 class RateLimiterMiddleware(BaseHTTPMiddleware):
@@ -16,21 +19,24 @@ class RateLimiterMiddleware(BaseHTTPMiddleware):
         ip = request.client.host if request.client else "unknown"
         now = time.time()
 
-        if ip not in request_log:
-            request_log[ip] = []
+        with _lock:
+            if ip in _request_log:
+                _request_log.move_to_end(ip)
+                timestamps = [t for t in _request_log[ip] if now - t < WINDOW_SECONDS]
+            else:
+                timestamps = []
+                # Evict oldest inactive IP if capacity bound reached
+                if len(_request_log) >= MAX_TRACKED_IPS:
+                    _request_log.popitem(last=False)
 
-        # keep only requests inside time window
-        request_log[ip] = [
-            t for t in request_log[ip] if now - t < WINDOW_SECONDS
-        ]
+            if len(timestamps) >= MAX_REQUESTS:
+                _request_log[ip] = timestamps
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Too many requests. Try again later."},
+                )
 
-        if len(request_log[ip]) >= MAX_REQUESTS:
-            return JSONResponse(
-                status_code=429,
-                content={"detail": "Too many requests. Try again later."},
-            )
+            timestamps.append(now)
+            _request_log[ip] = timestamps
 
-        request_log[ip].append(now)
-
-        response = await call_next(request)
-        return response
+        return await call_next(request)

@@ -1,0 +1,177 @@
+# PhantomShield - Physical Container Split Architecture (APV-001)
+# Enforces complete process, container, network, and database-level separation
+# between legitimate customer production traffic and quarantined decoy honeynet operations.
+
+version: "3.8"
+
+services:
+  # -------------------------------------------------------------------------
+  # 1. Isolated Relational Transactional Database (PostgreSQL)
+  # -------------------------------------------------------------------------
+  postgres:
+    image: postgres:16-alpine
+    container_name: phantomshield-postgres
+    restart: unless-stopped
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-phantom_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-phantom_secure_pass_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-phantomshield_real}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - internal_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-phantom_admin} -d ${POSTGRES_DB:-phantomshield_real}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # -------------------------------------------------------------------------
+  # 2. Isolated Forensic Intelligence & Attacker Telemetry Store (MongoDB)
+  # -------------------------------------------------------------------------
+  mongodb:
+    image: mongo:7.0
+    container_name: phantomshield-mongo
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    environment:
+      MONGO_INITDB_DATABASE: phantomshield
+    volumes:
+      - mongo_data:/data/db
+    networks:
+      - forensic_net
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # -------------------------------------------------------------------------
+  # 3. Real Production Application Backend (Physically Isolated)
+  #    Has ZERO network access to MongoDB or Decoy honeynet.
+  # -------------------------------------------------------------------------
+  real-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: phantomshield-real-backend
+    restart: unless-stopped
+    environment:
+      PHANTOM_SERVICE_ROLE: real
+      PHANTOM_ENV: production
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-phantom_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-phantom_secure_pass_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-phantomshield_real}
+      JWT_SECRET: ${JWT_SECRET:-phantom-super-secret-key-enterprise-2026}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - real_net
+      - internal_net
+
+  # -------------------------------------------------------------------------
+  # 4. Decoy Canary Honeynet Backend (Physically Isolated)
+  #    Has ZERO network access to PostgreSQL or Real Customer database.
+  # -------------------------------------------------------------------------
+  decoy-backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: phantomshield-decoy-backend
+    restart: unless-stopped
+    environment:
+      PHANTOM_SERVICE_ROLE: decoy
+      PHANTOM_ENV: production
+      MONGODB_URI: mongodb://mongodb:27017
+      MONGODB_DB_NAME: phantomshield
+      MONGODB_TIMEOUT_MS: 1500
+      JWT_SECRET: ${JWT_SECRET:-phantom-super-secret-key-enterprise-2026}
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    networks:
+      - decoy_net
+      - forensic_net
+
+  # -------------------------------------------------------------------------
+  # 5. Ingress Session Gateway & Threat Mitigation Broker
+  #    Evaluates risk and dynamically proxies requests to real or decoy.
+  # -------------------------------------------------------------------------
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: phantomshield-gateway
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      PHANTOM_SERVICE_ROLE: gateway
+      PHANTOM_ENV: production
+      OBSERVATION_MODE: ${OBSERVATION_MODE:-false}
+      REAL_BACKEND_URL: http://real-backend:8000
+      DECOY_BACKEND_URL: http://decoy-backend:8000
+      MONGODB_URI: mongodb://mongodb:27017
+      MONGODB_DB_NAME: phantomshield
+      MONGODB_TIMEOUT_MS: 1500
+      JWT_SECRET: ${JWT_SECRET:-phantom-super-secret-key-enterprise-2026}
+      ADMIN_OPERATOR_ID: ${ADMIN_OPERATOR_ID:-phantom_07}
+      ADMIN_PASSCODE: ${ADMIN_PASSCODE:-admin123}
+      ADMIN_OPERATOR_NAME: "Phantom Commander"
+      ADMIN_OPERATOR_ROLE: "Lead Analyst"
+    depends_on:
+      real-backend:
+        condition: service_started
+      decoy-backend:
+        condition: service_started
+      mongodb:
+        condition: service_healthy
+    networks:
+      - public_net
+      - real_net
+      - decoy_net
+      - forensic_net
+
+  # -------------------------------------------------------------------------
+  # 6. Dual-Surface Frontend (Storefront & Security Ops Center)
+  # -------------------------------------------------------------------------
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: phantomshield-frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "5173:80"
+    depends_on:
+      backend:
+        condition: service_started
+    networks:
+      - public_net
+
+networks:
+  public_net:
+    driver: bridge
+  real_net:
+    driver: bridge
+    internal: true
+  decoy_net:
+    driver: bridge
+    internal: true
+  internal_net:
+    driver: bridge
+    internal: true
+  forensic_net:
+    driver: bridge
+    internal: true
+
+volumes:
+  mongo_data:
+  postgres_data:

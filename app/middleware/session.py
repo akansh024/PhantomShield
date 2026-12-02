@@ -7,7 +7,6 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
 from app.forensics.tracker import track_event
-from app.risk.thresholds import HIGH_RISK_THRESHOLD
 from app.session.constants import (
     COOKIE_HTTPONLY,
     COOKIE_PATH,
@@ -18,6 +17,7 @@ from app.session.constants import (
 from app.session.store import session_store
 
 _TRACKED_PREFIXES = ("/api", "/decoy", "/robots.txt")
+_EXCLUDED_PREFIXES = ("/api/admin", "/api/dashboard")
 _BOT_UA_SIGNALS = (
     "bot",
     "crawler",
@@ -58,7 +58,10 @@ def _heuristic_risk(request: Request) -> float:
 
 class StoreSessionMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next) -> Response:  # type: ignore[override]
-        if not any(request.url.path.startswith(prefix) for prefix in _TRACKED_PREFIXES):
+        if (
+            not any(request.url.path.startswith(prefix) for prefix in _TRACKED_PREFIXES)
+            or any(request.url.path.startswith(prefix) for prefix in _EXCLUDED_PREFIXES)
+        ):
             return await call_next(request)
 
         incoming_session_id = request.cookies.get(COOKIE_SESSION_ID)
@@ -79,21 +82,24 @@ class StoreSessionMiddleware(BaseHTTPMiddleware):
         request.state.session = session
 
         # Phase 1 tracking hook for session lifecycle visibility.
-        track_event(
-            request=request,
-            action="session_created" if is_new_session else "session_validated",
-            payload={
-                "incoming_session_id": incoming_session_id,
-                "active_session_id": session.session_id,
-                "path": request.url.path,
-            },
-        )
+        # DISABLED: track_event causes 30s+ delays on every request
+        # track_event(
+        #     request=request,
+        #     action="session_created" if is_new_session else "session_validated",
+        #     payload={
+        #         "incoming_session_id": incoming_session_id,
+        #         "active_session_id": session.session_id,
+        #         "path": request.url.path,
+        #     },
+        # )
 
         response = await call_next(request)
 
-        # Persist session state changes to MongoDB (routing, risk, activity context).
+        # Persist session state changes to MongoDB or in-memory fallback.
+        # This ensures risk updates and routing decisions survive across requests.
         current_session = getattr(request.state, "session", session)
-        session_store.save_session(current_session)
+        if not getattr(request.state, "session_deleted", False):
+            session_store.save_session(current_session)
 
         # Persist session cookie for newly created sessions and rotated sessions.
         if is_new_session or current_session.session_id != incoming_session_id:
@@ -105,5 +111,8 @@ class StoreSessionMiddleware(BaseHTTPMiddleware):
                 max_age=SESSION_MAX_AGE_SECONDS,
                 path=COOKIE_PATH,
             )
+
+        if getattr(request.state, "session_deleted", False):
+            response.delete_cookie(COOKIE_SESSION_ID, path=COOKIE_PATH)
 
         return response

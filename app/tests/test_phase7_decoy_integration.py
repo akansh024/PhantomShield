@@ -26,7 +26,7 @@ def test_public_decoy_routes_are_not_mounted() -> None:
         assert response.status_code == 404
 
 
-def test_suspicious_session_is_silently_routed_to_decoy() -> None:
+def test_suspicious_session_is_only_routed_to_decoy_after_login() -> None:
     coll = session_store._get_collection()
     if coll is not None:
         coll.delete_many({})
@@ -39,11 +39,28 @@ def test_suspicious_session_is_silently_routed_to_decoy() -> None:
         assert session_id
 
         session = session_store.get_session(session_id)
-        assert session.routing_state == "DECOY"
+        assert session.routing_state == "REAL"
+        assert session.risk_score >= 0.60
 
         first_body = response.json()
         assert "items" in first_body
         assert isinstance(first_body["items"], list)
+
+        pre_login_follow_up = client.get("/api/store/products?limit=1")
+        assert pre_login_follow_up.status_code == 200
+        assert pre_login_follow_up.json()["items"][0]["id"].startswith("prod_r")
+
+        login = client.post(
+            "/api/auth/login",
+            json={"email": "attacker@example.com", "password": "not-real"},
+        )
+        assert login.status_code == 200
+        assert login.json()["user"]["id"].startswith("fake_")
+
+        rotated_session_id = client.cookies.get(COOKIE_SESSION_ID)
+        assert rotated_session_id
+        rotated_session = session_store.get_session(rotated_session_id)
+        assert rotated_session.routing_state == "DECOY"
 
         follow_up = client.get("/api/store/products?limit=1")
         assert follow_up.status_code == 200
@@ -68,6 +85,17 @@ def test_real_and_decoy_share_identical_api_schema() -> None:
 
     suspicious_headers = {"User-Agent": "curl/8.5.0", "Accept": "*/*"}
     with TestClient(app) as decoy_client:
+        warmup = decoy_client.get("/api/store/products?limit=2", headers=suspicious_headers)
+        assert warmup.status_code == 200
+        assert warmup.json()["items"][0]["id"].startswith("prod_r")
+
+        login = decoy_client.post(
+            "/api/auth/login",
+            headers=suspicious_headers,
+            json={"email": "attacker@example.com", "password": "not-real"},
+        )
+        assert login.status_code == 200
+
         decoy_res = decoy_client.get("/api/store/products?limit=2", headers=suspicious_headers)
         assert decoy_res.status_code == 200
         decoy_body = decoy_res.json()
@@ -86,6 +114,10 @@ def test_decoy_login_returns_success_and_identity_cookie() -> None:
     with TestClient(app) as client:
         warmup = client.get("/api/auth/me", headers=suspicious_headers)
         assert warmup.status_code == 200
+        warmup_session_id = client.cookies.get(COOKIE_SESSION_ID)
+        assert warmup_session_id
+        warmup_session = session_store.get_session(warmup_session_id)
+        assert warmup_session.routing_state == "REAL"
 
         login = client.post(
             "/api/auth/login",

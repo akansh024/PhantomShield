@@ -12,7 +12,7 @@ Design rules:
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -54,11 +54,11 @@ class Product(BaseModel):
 
 
 class ProductFilters(BaseModel):
-    q: str | None = None
-    category: str | None = None
-    min_price: float | None = None
-    max_price: float | None = None
-    min_rating: float | None = None
+    q: Optional[str] = None
+    category: Optional[str] = None
+    min_price: Optional[float] = None
+    max_price: Optional[float] = None
+    min_rating: Optional[float] = None
     in_stock_only: bool = False
     sort_by: Literal[
         "relevance", "price_asc", "price_desc", "rating", "newest"

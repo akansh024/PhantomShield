@@ -13,6 +13,7 @@ Rules:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import Optional
 
 from app.models.store import (
     Cart,
@@ -38,7 +39,7 @@ class AbstractProductRepository(ABC):
         return self.get_products(filters)
 
     @abstractmethod
-    def get_product(self, product_id: str) -> Product | None:
+    def get_product(self, product_id: str) -> Optional[Product]:
         ...
 
     @abstractmethod
@@ -101,5 +102,5 @@ class AbstractOrderRepository(ABC):
         ...
 
     @abstractmethod
-    def get_order(self, session: SessionState, order_id: str) -> Order | None:
+    def get_order(self, session: SessionState, order_id: str) -> Optional[Order]:
         ...

@@ -5,7 +5,7 @@ Pydantic schemas for PhantomShield admin dashboard APIs.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -27,7 +27,7 @@ class DashboardSummary(BaseModel):
 
 class SessionRecord(BaseModel):
     session_id: str
-    user_id: str | None = None
+    user_id: Optional[str] = None
     routing_state: Literal["REAL", "DECOY"]
     risk_score: float
     created_at: datetime
@@ -38,28 +38,28 @@ class SessionRecord(BaseModel):
 
 class ForensicEventRecord(BaseModel):
     session_id: str
-    user_id: str | None = None
+    user_id: Optional[str] = None
     action: str
     route: str
     payload: dict[str, Any] = Field(default_factory=dict)
     timestamp: datetime
     mode: Literal["REAL", "DECOY"]
-    method: str | None = None
-    client_ip: str | None = None
-    risk_score: float | None = None
-    notes: str | None = None
+    method: Optional[str] = None
+    client_ip: Optional[str] = None
+    risk_score: Optional[float] = None
+    notes: Optional[str] = None
 
 
 class SessionTimelinePoint(BaseModel):
     timestamp: datetime
-    risk_score: float | None = None
+    risk_score: Optional[float] = None
     mode: Literal["REAL", "DECOY"]
     action: str
 
 
 class SessionDetail(BaseModel):
     session: SessionRecord
-    last_event_timestamp: datetime | None = None
+    last_event_timestamp: Optional[datetime] = None
     behavior_summary: dict[str, Any]
     route_history: list[dict[str, Any]]
     mode_changes: list[dict[str, Any]]

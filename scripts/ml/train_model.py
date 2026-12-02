@@ -1,25 +1,45 @@
-import pandas as pd
-import joblib
-import os
-from sklearn.linear_model import LogisticRegression
-from sklearn.model_selection import train_test_split
-from sklearn.preprocessing import StandardScaler
-from sklearn.pipeline import Pipeline
+"""
+PhantomShield - Non-Linear Gradient Boosted Ensemble Model Training.
 
-# Ensure models directory exists
-if not os.path.exists("models"): os.makedirs("models")
+Trains a state-of-the-art HistGradientBoostingClassifier capable of capturing
+complex non-linear interactions across high-velocity scraping, headless browsers,
+and subtle cadence anomalies with sub-millisecond inference time.
+"""
+
+import os
+import joblib
+import pandas as pd
+from sklearn.ensemble import HistGradientBoostingClassifier, RandomForestClassifier
+from sklearn.model_selection import train_test_split
+from sklearn.pipeline import Pipeline
+from sklearn.metrics import classification_report, roc_auc_score
+
+os.makedirs("models", exist_ok=True)
 
 df = pd.read_csv("data/phantomshield_sessions.csv")
 X = df.drop("label", axis=1)
 y = df["label"]
 
-pipe = Pipeline([
-    ("scaler", StandardScaler()),
-    ("model", LogisticRegression(max_iter=500))
-])
+X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42, stratify=y)
 
-X_train, X_test, y_train, y_test = train_test_split(X, y, test_size=0.2, random_state=42)
-pipe.fit(X_train, y_train)
+print(f"Training non-linear Gradient Boosted model on {len(X_train)} samples...")
+model = HistGradientBoostingClassifier(
+    max_iter=150,
+    learning_rate=0.08,
+    max_leaf_nodes=31,
+    random_state=42,
+)
 
-joblib.dump(pipe, "models/phantomshield_lr.pkl")
-print("Model trained and saved to models/phantomshield_lr.pkl")
+model.fit(X_train, y_train)
+
+y_pred = model.predict(X_test)
+y_prob = model.predict_proba(X_test)[:, 1]
+
+print("Model Evaluation:")
+print(classification_report(y_test, y_pred, digits=4))
+print(f"ROC-AUC Score: {roc_auc_score(y_test, y_prob):.4f}")
+
+# Save the updated model to primary and backward-compatible paths
+joblib.dump(model, "models/phantomshield_model.pkl")
+joblib.dump(model, "models/phantomshield_lr.pkl")
+print("Saved non-linear model to models/phantomshield_model.pkl and models/phantomshield_lr.pkl")

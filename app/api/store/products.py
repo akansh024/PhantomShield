@@ -7,7 +7,7 @@ All catalog reads are delegated to repositories from the factory.
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
@@ -22,11 +22,11 @@ router = APIRouter(tags=["store-products"])
 def _track_listing_events(
     request: Request,
     *,
-    q: str | None,
-    category: str | None,
-    min_price: float | None,
-    max_price: float | None,
-    min_rating: float | None,
+    q: Optional[str],
+    category: Optional[str],
+    min_price: Optional[float],
+    max_price: Optional[float],
+    min_rating: Optional[float],
     in_stock_only: bool,
     sort_by: str,
     page: int,
@@ -78,11 +78,11 @@ def _track_listing_events(
 @router.get("/products", response_model=ProductListResponse)
 def list_products(
     request: Request,
-    q: str | None = Query(default=None, description="Search query"),
-    category: str | None = Query(default=None, description="Filter by category ID"),
-    min_price: float | None = Query(default=None, ge=0),
-    max_price: float | None = Query(default=None, ge=0),
-    min_rating: float | None = Query(default=None, ge=0, le=5),
+    q: Optional[str] = Query(default=None, description="Search query"),
+    category: Optional[str] = Query(default=None, description="Filter by category ID"),
+    min_price: Optional[float] = Query(default=None, ge=0),
+    max_price: Optional[float] = Query(default=None, ge=0),
+    min_rating: Optional[float] = Query(default=None, ge=0, le=5),
     in_stock_only: bool = Query(default=False),
     sort_by: Literal[
         "relevance", "price_asc", "price_desc", "rating", "newest"

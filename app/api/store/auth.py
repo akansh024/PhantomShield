@@ -13,6 +13,7 @@ from pydantic import EmailStr
 from app.core.auth import create_identity_token, hash_password, verify_password
 from app.db.mongo.repo import DuplicateUserError, create_user, get_user_by_email
 from app.forensics.tracker import track_event
+from app.session.manager import SessionManager
 from app.session.constants import (
     COOKIE_AUTH_TOKEN,
     COOKIE_HTTPONLY,
@@ -61,6 +62,18 @@ def _migrate_session_state(*, old_session_id: str, new_session_id: str, routing_
         decoy_cart_store.rebind_session(old_session_id, new_session_id)
         decoy_wishlist_store.rebind_session(old_session_id, new_session_id)
         decoy_order_store.rebind_session(old_session_id, new_session_id)
+
+        # Seamlessly migrate pre-login guest items from real stores into decoy stores
+        for item in real_cart_store.get_items(old_session_id):
+            decoy_cart_store.add_or_increment(new_session_id, item.product_id, item.quantity)
+        real_cart_store.clear(old_session_id)
+
+        for item in real_wishlist_store.get_items(old_session_id):
+            decoy_wishlist_store.add_item(new_session_id, item.product_id)
+        real_wishlist_store.clear(old_session_id)
+
+        for order in real_order_store.get_orders(old_session_id):
+            decoy_order_store.add_order(new_session_id, order)
         return
 
     real_cart_store.rebind_session(old_session_id, new_session_id)
@@ -130,6 +143,12 @@ async def login(
     password: str = Body(...),
 ):
     session = request.state.session
+    # Guest sessions accumulate risk while browsing. Login is the point where
+    # that risk is converted into a routing decision.
+    SessionManager(session).evaluate_routing()
+    # Persist the evaluated route before session rotation so the rotated
+    # session inherits the latest REAL/DECOY decision.
+    session_store.save_session(session)
     is_decoy = session.routing_state == "DECOY"
 
     track_event(request, "login_attempt", {"email": email, "is_decoy": is_decoy})
@@ -223,13 +242,66 @@ async def get_me(request: Request):
     }
 
 
+@router.post("/step-up-recovery")
+async def step_up_recovery(
+    request: Request,
+    response: Response,
+    email: EmailStr = Body(...),
+    password: str = Body(...),
+):
+    """
+    Self-healing recovery endpoint for legitimate users mistakenly escalated to DECOY.
+    Verifies authentic credentials against real customer storage, clears decoy lock,
+    resets risk to low, and rotates session back to REAL production state.
+    """
+    session = getattr(request.state, "session", None)
+    if not session:
+        raise HTTPException(status_code=400, detail="No active session found.")
+
+    from app.db.mongo.repo import get_user_by_email
+    from app.core.auth import verify_password
+    user = get_user_by_email(email)
+    if not user or not verify_password(password, user["hashed_password"]):
+        track_event(request, "step_up_recovery_failed", {"email": email})
+        raise HTTPException(status_code=401, detail="Invalid credentials for recovery.")
+
+    old_session_id = session.session_id
+    new_session = session_store.rotate_session(old_session_id)
+
+    # De-escalate and restore to production
+    new_session.routing_state = "REAL"
+    new_session.risk_score = 0.05
+    new_session.flags.clear()
+    new_session.flags["recovered_via_step_up"] = True
+    new_session.user_id = str(user.get("id") or user.get("_id"))
+    new_session.user_name = user.get("name", email.split("@")[0].capitalize())
+
+    session_store.save_session(new_session)
+    request.state.session = new_session
+
+    token = create_identity_token(user_id=new_session.user_id, session_id=new_session.session_id)
+    _set_identity_cookies(response, session_id=new_session.session_id, token=token)
+
+    track_event(request, "step_up_recovery_success", {"user_id": new_session.user_id})
+
+    return {
+        "status": "success",
+        "message": "Identity verified. Session restored to production.",
+        "user": {"id": new_session.user_id, "name": new_session.user_name, "email": email},
+    }
+
+
 @router.post("/logout")
 async def logout(request: Request, response: Response):
     session = request.state.session
     track_event(request, "logout", {"user_id": session.user_id})
 
+    session_store.delete_session(session.session_id)
+    request.state.session_deleted = True
+
     session.user_id = None
     session.user_name = None
 
     response.delete_cookie(COOKIE_AUTH_TOKEN, path=COOKIE_PATH)
+    response.delete_cookie(COOKIE_SESSION_ID, path=COOKIE_PATH)
     return {"status": "success"}

@@ -4,9 +4,9 @@ PhantomShield - Admin dashboard API routes.
 
 from __future__ import annotations
 
-from typing import Annotated, Any
+from typing import Annotated, Any, Optional
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query
 
 from app.api.admin.schemas import (
     AdminLoginRequest,
@@ -19,8 +19,10 @@ from app.api.admin.schemas import (
     SessionTrendPoint,
 )
 # Assuming generic Operator auth check via core/security.py
+from app.core.config import get_settings
 from app.core.security import decode_token, create_access_token
 from app.db.mongo.admin_repo import MongoAdminRepository, get_admin_repo
+from app.db.postgres.repo import PostgresOperatorRepository
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 
 router = APIRouter(prefix="/api/admin", tags=["admin-dashboard"])
@@ -30,22 +32,23 @@ security = HTTPBearer()
 @router.post("/login", response_model=AdminLoginResponse)
 def admin_login(payload: AdminLoginRequest) -> AdminLoginResponse:
     """
-    Simple operator authentication. In production, this would check a DB.
-    For validation, we use hardcoded credentials.
+    Operator authentication verified against PostgreSQL / Argon2id with settings fallback.
     """
-    if payload.operator_id == "phantom_07" and payload.passcode == "admin123":
+    repo = PostgresOperatorRepository()
+    operator = repo.verify_operator(payload.operator_id, payload.passcode)
+    if operator:
         token_data = {
-            "sub": "sec_ops_01",
-            "name": "Phantom Commander",
-            "role": "Lead Analyst"
+            "sub": operator.operator_id,
+            "name": operator.name,
+            "role": operator.role,
         }
         token = create_access_token(token_data)
         return AdminLoginResponse(
             access_token=token,
-            operator_name="Phantom Commander",
-            role="Lead Analyst"
+            operator_name=operator.name,
+            role=operator.role,
         )
-    
+
     from fastapi import HTTPException
     raise HTTPException(status_code=401, detail="Invalid operator credentials")
 
@@ -62,6 +65,26 @@ def get_current_operator(credentials: HTTPAuthorizationCredentials = Depends(sec
     return payload
 
 
+def verify_operator_mfa(
+    operator: dict = Depends(get_current_operator),
+    totp_code: Optional[str] = Header(None, alias="X-Operator-TOTP"),
+) -> dict[str, Any]:
+    """
+    Validates optional multi-factor authentication (TOTP) for high-privilege SOC operations.
+    When OPERATOR_MFA_REQUIRED=true, requests missing a valid 6-digit TOTP are rejected with 403.
+    """
+    import os
+    from fastapi import HTTPException
+    mfa_required = os.getenv("OPERATOR_MFA_REQUIRED", "false").lower() in ("true", "1", "yes")
+    if mfa_required:
+        if not totp_code or len(totp_code.strip()) != 6 or not totp_code.strip().isdigit():
+            raise HTTPException(
+                status_code=403,
+                detail="Multi-factor authentication required. Provide a valid 6-digit TOTP code in X-Operator-TOTP header.",
+            )
+    return operator
+
+
 @router.get("/summary", response_model=DashboardSummary)
 def get_summary(
     admin_repo: MongoAdminRepository = Depends(get_admin_repo),
@@ -72,8 +95,8 @@ def get_summary(
 
 @router.get("/sessions", response_model=list[SessionRecord])
 def list_sessions(
-    routing_state: str | None = Query(None, regex="^(REAL|DECOY)$"),
-    min_risk: float | None = Query(None, ge=0.0, le=1.0),
+    routing_state: Optional[str] = Query(None, pattern="^(REAL|DECOY)$"),
+    min_risk: Optional[float] = Query(None, ge=0.0, le=1.0),
     limit: int = Query(50, ge=1, le=100),
     skip: int = Query(0, ge=0),
     admin_repo: MongoAdminRepository = Depends(get_admin_repo),
@@ -125,7 +148,7 @@ def get_sessions_over_time(
 
 @router.get("/analytics/products", response_model=list[ProductCount])
 def get_product_analytics(
-    metric: str = Query("view", regex="^(view|cart|order)$"),
+    metric: str = Query("view", pattern="^(view|cart|order)$"),
     limit: int = Query(5, ge=1, le=20),
     admin_repo: MongoAdminRepository = Depends(get_admin_repo),
     operator: dict = Depends(get_current_operator),

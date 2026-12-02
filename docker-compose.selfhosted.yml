@@ -1,0 +1,102 @@
+# PhantomShield - Enterprise Self-Hosted Single-Tenant On-Premise Stack
+# Standalone, turn-key deployment for private cloud and bare-metal environments.
+
+version: "3.8"
+
+services:
+  # Post-Authentication Deception Gateway & API Engine
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: phantomshield-selfhost-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      PHANTOM_ENV: production
+      OBSERVATION_MODE: ${OBSERVATION_MODE:-false}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_USER: ${POSTGRES_USER:-phantom_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-phantom_secure_pass_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-phantomshield_real}
+      MONGODB_URI: mongodb://mongodb:27017/phantomshield
+      MONGODB_DB_NAME: phantomshield
+      JWT_SECRET: ${JWT_SECRET:-selfhost-secret-key-enterprise-2026}
+      ADMIN_OPERATOR_ID: ${ADMIN_OPERATOR_ID:-phantom_07}
+      ADMIN_PASSCODE: ${ADMIN_PASSCODE:-admin123}
+      ADMIN_OPERATOR_NAME: "Phantom Commander"
+      ADMIN_OPERATOR_ROLE: "Lead Analyst"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      mongodb:
+        condition: service_healthy
+    networks:
+      - public_net
+      - private_net
+      - forensic_net
+
+  # Relational Transactional Store
+  postgres:
+    image: postgres:16-alpine
+    container_name: phantomshield-selfhost-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-phantom_admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-phantom_secure_pass_2026}
+      POSTGRES_DB: ${POSTGRES_DB:-phantomshield_real}
+    volumes:
+      - postgres_selfhost_data:/var/lib/postgresql/data
+    networks:
+      - private_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-phantom_admin} -d ${POSTGRES_DB:-phantomshield_real}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Forensic Attacker Telemetry Store
+  mongodb:
+    image: mongo:7.0
+    container_name: phantomshield-selfhost-mongo
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_DATABASE: phantomshield
+    volumes:
+      - mongo_selfhost_data:/data/db
+    networks:
+      - forensic_net
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Unified Storefront & SOC Dashboard
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: phantomshield-selfhost-frontend
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "5173:80"
+    depends_on:
+      - backend
+    networks:
+      - public_net
+
+networks:
+  public_net:
+    driver: bridge
+  private_net:
+    driver: bridge
+  forensic_net:
+    driver: bridge
+
+volumes:
+  postgres_selfhost_data:
+  mongo_selfhost_data:

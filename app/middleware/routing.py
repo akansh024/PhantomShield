@@ -16,11 +16,17 @@ from app.behavior.features import BehaviorFeatureExtractor
 from app.behavior.rules import BehaviorRuleEngine
 from app.canary.detector import detect_canary_hit
 from app.canary.impact import apply_canary_impact
+from app.core.config import get_settings
 from app.forensics.tracker import track_event
+from app.forensics.webhook import dispatch_canary_webhook_alert
+from app.policy.engine import evaluate_policy
+from app.risk.ml_adapter import ml_adapter
 from app.risk.scorer import score_request_signals
 from app.session.manager import SessionManager
 
 _TRACKED_PREFIXES = ("/api", "/decoy", "/robots.txt")
+_EXCLUDED_PREFIXES = ("/api/admin", "/api/dashboard")
+_AUTH_ROUTING_DECISION_PATHS = ("/api/auth/login",)
 
 _behavior_collector = BehaviorCollector()
 _feature_extractor = BehaviorFeatureExtractor()
@@ -28,7 +34,26 @@ _rule_engine = BehaviorRuleEngine()
 
 
 def _should_track_request(path: str) -> bool:
-    return any(path.startswith(prefix) for prefix in _TRACKED_PREFIXES)
+    return any(path.startswith(prefix) for prefix in _TRACKED_PREFIXES) and not any(
+        path.startswith(prefix) for prefix in _EXCLUDED_PREFIXES
+    )
+
+
+def _should_apply_routing_now(request: Request) -> bool:
+    session = getattr(request.state, "session", None)
+    if session is None:
+        return False
+
+    if request.url.path in _AUTH_ROUTING_DECISION_PATHS:
+        return False
+
+    if session.routing_state == "DECOY":
+        return True
+
+    if session.user_id is not None or request.url.path.startswith("/api/store/orders"):
+        return True
+
+    return False
 
 
 class SessionRoutingMiddleware(BaseHTTPMiddleware):
@@ -91,9 +116,39 @@ class SessionRoutingMiddleware(BaseHTTPMiddleware):
                     "risk_delta": delta,
                 },
             )
+            dispatch_canary_webhook_alert(
+                canary_name=canary.name,
+                path=request.url.path,
+                session_id=session.session_id,
+                ip_address=getattr(request.client, "host", "127.0.0.1") if request.client else "127.0.0.1",
+                risk_score=session.risk_score,
+                details={"description": canary.description},
+            )
 
-        # Evaluate policy once pre-handler so decoy behavior applies in this request.
-        session_manager.evaluate_routing()
+        current_settings = get_settings()
+
+        if _should_apply_routing_now(request):
+            # Guest storefront sessions accumulate risk, but the first route
+            # decision is deferred until login or an authenticated request.
+            if current_settings.observation_mode:
+                obs_decision = evaluate_policy(
+                    risk_score=session.risk_score,
+                    current_route=session.routing_state,
+                    hit_sensitive_route=session.flags.get("hit_sensitive_route", False),
+                )
+                if obs_decision.route == "DECOY" and session.routing_state != "DECOY":
+                    session.flags["observation_simulated_decoy"] = True
+                    track_event(
+                        request,
+                        "observation_mode_diversion_suppressed",
+                        {
+                            "simulated_route": "DECOY",
+                            "risk_score": round(session.risk_score, 4),
+                            "reason": "observation_mode_active",
+                        },
+                    )
+            else:
+                session_manager.evaluate_routing()
 
         response = await call_next(request)
 
@@ -125,6 +180,22 @@ class SessionRoutingMiddleware(BaseHTTPMiddleware):
                 }
             )
 
+        # Evaluate ML behavioral model
+        ml_result = ml_adapter.compute_risk(features, snapshot=snapshot)
+        ml_delta = ml_result.get("risk_delta", 0.0)
+        if ml_delta > 0:
+            session_manager.increase_risk(ml_delta, reason="ml_anomaly")
+            risk_updates.append(
+                {
+                    "reason": "ml_anomaly",
+                    "delta": round(ml_delta, 4),
+                    "details": {
+                        "attacker_probability": ml_result.get("attacker_probability", 0.0),
+                        "model_status": ml_result.get("model_status", "active"),
+                    },
+                }
+            )
+
         if response.status_code in (401, 403):
             session_manager.increase_risk(0.08, reason="authz_failure")
             risk_updates.append(
@@ -135,8 +206,17 @@ class SessionRoutingMiddleware(BaseHTTPMiddleware):
                 }
             )
 
-        # Evaluate policy again with post-response behavior.
-        session_manager.evaluate_routing()
+        if _should_apply_routing_now(request):
+            if current_settings.observation_mode:
+                obs_decision = evaluate_policy(
+                    risk_score=session.risk_score,
+                    current_route=session.routing_state,
+                    hit_sensitive_route=session.flags.get("hit_sensitive_route", False),
+                )
+                if obs_decision.route == "DECOY" and session.routing_state != "DECOY":
+                    session.flags["observation_simulated_decoy"] = True
+            else:
+                session_manager.evaluate_routing()
 
         final_route = session.routing_state
         final_risk = round(session.risk_score, 4)

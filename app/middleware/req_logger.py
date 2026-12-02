@@ -15,7 +15,17 @@ class RequestLoggerMiddleware(BaseHTTPMiddleware):
         method = request.method
         path = request.url.path
         status_code = response.status_code
+        session = getattr(request.state, "session", None)
+        mode = getattr(session, "routing_state", None)
+        risk = getattr(session, "risk_score", None)
 
-        print(f"[REQ] {ip} | {method} {path} | {status_code} | {process_time}s")
+        extras = []
+        if mode:
+            extras.append(f"mode={mode}")
+        if risk is not None:
+            extras.append(f"risk={risk:.2f}")
+        suffix = f" | {' | '.join(extras)}" if extras else ""
+
+        print(f"[REQ] {ip} | {method} {path} | {status_code} | {process_time}s{suffix}")
 
         return response

@@ -47,6 +47,11 @@ class DecoyCartRepository(AbstractCartRepository):
                 (p for p in _load_products() if p.id == raw.product_id), None
             )
             if product is None:
+                from app.repositories.real.product_repo import _load_products as _load_real_products
+                product = next(
+                    (p for p in _load_real_products() if p.id == raw.product_id), None
+                )
+            if product is None:
                 continue
             assembled.append(
                 CartItem(

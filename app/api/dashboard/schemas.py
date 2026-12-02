@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, Optional
 from pydantic import BaseModel
 
 class DashboardOverview(BaseModel):
@@ -29,12 +29,13 @@ class ForensicSummary(BaseModel):
 class ActionEvent(BaseModel):
     timestamp: datetime
     action: str
-    route: str | None = None
-    payload: dict[str, Any] | None = None
+    route: Optional[str] = None
+    payload: Optional[dict[str, Any]] = None
+    mode: Optional[str] = None
 
 class SessionDetails(BaseModel):
     session_id: str
-    user_id: str | None = None
+    user_id: Optional[str] = None
     mode: str
     risk_score: float
     timeline: list[ActionEvent]

@@ -74,8 +74,15 @@ def evaluate_policy(
             reason="sensitive_route_requested"
         )
 
-    # --- Rule 3: All other cases remain real ---
+    # --- Rule 3: High-risk sessions are eligible for decoy routing ---
+    if risk_score >= HIGH_RISK_THRESHOLD:
+        return PolicyDecision(
+            route="DECOY",
+            reason="high_risk_threshold_reached"
+        )
+
+    # --- Rule 4: All other cases remain real ---
     return PolicyDecision(
         route="REAL",
-        reason="no_sensitive_route_requested"
+        reason="below_decoy_threshold"
     )

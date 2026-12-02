@@ -1,4 +1,4 @@
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -55,7 +55,7 @@ def test_replaces_expired_session_with_new_cookie() -> None:
         # Mange expiration in DB manually
         session_store._get_collection().update_one(
             {"session_id": first_session_id},
-            {"$set": {"last_activity": datetime.utcnow() - timedelta(seconds=SESSION_EXPIRY_SECONDS + 5)}}
+            {"$set": {"last_activity": datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=SESSION_EXPIRY_SECONDS + 5)}}
         )
 
         refreshed = client.get("/api/store/categories")
@@ -98,3 +98,20 @@ def test_login_rotates_session_and_jwt_uses_new_session_id() -> None:
         assert token
         assert claims is not None
         assert claims["sid"] == after_login_session_id
+
+
+def test_logout_clears_session_cookie_and_deletes_server_session() -> None:
+    with TestClient(app) as client:
+        warmup = client.get("/api/store/categories")
+        session_id = client.cookies.get(COOKIE_SESSION_ID)
+
+        assert warmup.status_code == 200
+        assert session_id
+        assert session_store.get_session(session_id) is not None
+
+        logout = client.post("/api/auth/logout")
+
+        assert logout.status_code == 200
+        assert client.cookies.get(COOKIE_SESSION_ID) is None
+        assert client.cookies.get(COOKIE_AUTH_TOKEN) is None
+        assert session_store.get_session(session_id) is None

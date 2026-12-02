@@ -8,7 +8,7 @@ high-value behavioral details for forensics.
 from __future__ import annotations
 
 import random
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.models.store import CartItem, Order, OrderItem, PlaceOrderRequest
 from app.repositories.base import AbstractOrderRepository
@@ -131,7 +131,7 @@ class DecoyOrderRepository(AbstractOrderRepository):
             shipping_address=request.shipping_address,
             delivery_note=request.delivery_note,
             estimated_delivery=estimate_delivery(business_days=4),
-            placed_at=datetime.utcnow(),
+            placed_at=datetime.now(timezone.utc).replace(tzinfo=None),
         )
 
         decoy_order_store.add_order(session.session_id, order)

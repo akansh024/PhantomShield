@@ -10,8 +10,11 @@ They receive repositories via FastAPI Depends() wrappers defined here.
 
 from __future__ import annotations
 
+from typing import Optional
+
 from fastapi import Depends, Request
 
+from app.core.config import get_settings
 from app.repositories.base import (
     AbstractCartRepository,
     AbstractOrderRepository,
@@ -38,7 +41,7 @@ def _get_session(request: Request) -> SessionState:
     Extract the session from request.state.
     StoreSessionMiddleware guarantees this exists for /api/store/* routes.
     """
-    session: SessionState | None = getattr(request.state, "session", None)
+    session: Optional[SessionState] = getattr(request.state, "session", None)
     if session is None:
         from fastapi import HTTPException
         raise HTTPException(status_code=401, detail="No active session.")
@@ -54,8 +57,13 @@ def get_product_repo(
 ) -> AbstractProductRepository:
     """
     Returns RealProductRepository or DecoyProductRepository
-    based on session routing_state. Route handlers are unaware of which.
+    based on session routing_state or dedicated container role (APV-001).
     """
+    role = get_settings().phantom_service_role
+    if role == "real":
+        return RealProductRepository()
+    if role == "decoy":
+        return DecoyProductRepository(session)
     if session.routing_state.upper() == "REAL":
         return RealProductRepository()
     return DecoyProductRepository(session)
@@ -72,6 +80,11 @@ def get_cart_repo(
     Returns RealCartRepository or DecoyCartRepository.
     Decoy repo uses isolated decoy_cart_store and logs all actions.
     """
+    role = get_settings().phantom_service_role
+    if role == "real":
+        return RealCartRepository()
+    if role == "decoy":
+        return DecoyCartRepository(session)
     if session.routing_state.upper() == "REAL":
         return RealCartRepository()
     return DecoyCartRepository(session)
@@ -87,6 +100,11 @@ def get_wishlist_repo(
     """
     Returns RealWishlistRepository or DecoyWishlistRepository.
     """
+    role = get_settings().phantom_service_role
+    if role == "real":
+        return RealWishlistRepository()
+    if role == "decoy":
+        return DecoyWishlistRepository(session)
     if session.routing_state.upper() == "REAL":
         return RealWishlistRepository()
     return DecoyWishlistRepository(session)
@@ -103,6 +121,11 @@ def get_order_repo(
     Returns RealOrderRepository or DecoyOrderRepository.
     Decoy repo logs checkout_attempt + order_placed as forensic events.
     """
+    role = get_settings().phantom_service_role
+    if role == "real":
+        return RealOrderRepository()
+    if role == "decoy":
+        return DecoyOrderRepository(session)
     if session.routing_state.upper() == "REAL":
         return RealOrderRepository()
     return DecoyOrderRepository(session)

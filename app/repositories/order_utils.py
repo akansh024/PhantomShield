@@ -7,7 +7,7 @@ Shared helpers used by both real and decoy order repositories.
 from __future__ import annotations
 
 import random
-from datetime import date, timedelta, datetime
+from datetime import date, timedelta, datetime, timezone
 
 
 # ---------------------------------------------------------------------------
@@ -19,7 +19,7 @@ def generate_order_id() -> str:
     Generate a realistic order ID.
     Format: ORD-YYYYMMDD-XXXX  (e.g., ORD-20260404-7823)
     """
-    date_part = datetime.utcnow().strftime("%Y%m%d")
+    date_part = datetime.now(timezone.utc).strftime("%Y%m%d")
     suffix = random.randint(1000, 9999)
     return f"ORD-{date_part}-{suffix}"
 
